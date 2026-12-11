@@ -7,8 +7,9 @@ use std::fmt::Debug;
 use std::io::{self, BufRead, BufReader, Cursor, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Stdio};
-use std::sync::Mutex;
+use std::sync::{mpsc, Mutex};
 use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
 
 /// A program to run: its name or path, arguments, working folder, extra environment and stdin bytes.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -129,6 +130,18 @@ pub struct Finished {
     pub stderr: Vec<u8>,
 }
 
+/// What a program whose stdout lines were handed on as they came left: its exit code, its stderr, and whether it
+/// was stopped at its timeout.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Streamed {
+    /// The exit code (`None` when a signal ended it, the timeout included).
+    pub code: Option<i32>,
+    /// Everything it wrote to stderr.
+    pub stderr: Vec<u8>,
+    /// Stopped at its timeout.
+    pub timed_out: bool,
+}
+
 /// A started program to talk to: the ends of its pipes and the process itself.
 pub struct Spawned {
     /// Its stdin; dropping it closes the program's input.
@@ -182,11 +195,40 @@ pub trait ProcessRunner: Debug + Send + Sync {
         Ok(Finished { code: out.code, stderr: out.stderr })
     }
 
-    /// Starts `cmd` with every pipe open for a conversation; `cmd.stdin`, when set, is written first.
+    /// Runs `cmd`, handing each stdout line to `on_line` as it comes, and stops it at `timeout`. The provided method
+    /// runs [`ProcessRunner::output`] and replays its stdout lines (no timeout).
+    ///
+    /// # Errors
+    /// As [`ProcessRunner::output`].
+    fn stream_lines(
+        &self,
+        cmd: &Cmd,
+        timeout: Option<Duration>,
+        on_line: &mut dyn FnMut(&str),
+    ) -> io::Result<Streamed> {
+        let _ = timeout;
+        let out = self.output(cmd)?;
+        for line in String::from_utf8_lossy(&out.stdout).lines() {
+            on_line(line);
+        }
+        Ok(Streamed { code: out.code, stderr: out.stderr, timed_out: false })
+    }
+
+    /// Starts `cmd` with every pipe open for a conversation; `cmd.stdin`, when set, is written first. The provided
+    /// method runs [`ProcessRunner::output`]: the program has already ended, its stdout and stderr are the output's,
+    /// what is written to its stdin is dropped.
     ///
     /// # Errors
     /// The program could not be started.
-    fn spawn(&self, cmd: &Cmd) -> io::Result<Spawned>;
+    fn spawn(&self, cmd: &Cmd) -> io::Result<Spawned> {
+        let out = self.output(cmd)?;
+        Ok(Spawned {
+            stdin: Box::new(io::sink()),
+            stdout: Box::new(Cursor::new(out.stdout)),
+            stderr: Box::new(Cursor::new(out.stderr)),
+            process: Box::new(Ended(out.code)),
+        })
+    }
 }
 
 /// Spawns programs on this machine.
@@ -260,6 +302,53 @@ impl ProcessRunner for SystemRunner {
         Ok(Finished { code: status.code(), stderr })
     }
 
+    fn stream_lines(
+        &self,
+        cmd: &Cmd,
+        timeout: Option<Duration>,
+        on_line: &mut dyn FnMut(&str),
+    ) -> io::Result<Streamed> {
+        let (mut child, writer) = start(cmd)?;
+        let stdout = child.stdout.take().ok_or_else(|| io::Error::other("no stdout"))?;
+        let mut stderr = child.stderr.take().ok_or_else(|| io::Error::other("no stderr"))?;
+        let errors = std::thread::spawn(move || {
+            let mut bytes = Vec::new();
+            let _ = stderr.read_to_end(&mut bytes);
+            bytes
+        });
+        // Lines come over a channel so the wait for the next one can end at the deadline.
+        let (tx, rx) = mpsc::channel::<String>();
+        let lines = std::thread::spawn(move || {
+            for line in BufReader::new(stdout).lines() {
+                let Ok(line) = line else { break };
+                if tx.send(line).is_err() {
+                    break;
+                }
+            }
+        });
+        let deadline = timeout.map(|t| Instant::now() + t);
+        let mut timed_out = false;
+        loop {
+            let wait = deadline.map_or(Duration::from_secs(3600), |d| d.saturating_duration_since(Instant::now()));
+            match rx.recv_timeout(wait) {
+                Ok(line) => on_line(&line),
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    if deadline.is_some_and(|d| Instant::now() >= d) {
+                        let _ = child.kill();
+                        timed_out = true;
+                        break;
+                    }
+                }
+            }
+        }
+        let status = child.wait()?;
+        let _ = lines.join();
+        join_writer(writer);
+        let stderr = errors.join().unwrap_or_default();
+        Ok(Streamed { code: if timed_out { None } else { status.code() }, stderr, timed_out })
+    }
+
     fn spawn(&self, cmd: &Cmd) -> io::Result<Spawned> {
         let mut child = command(cmd, true).spawn()?;
         let mut stdin = child.stdin.take().ok_or_else(|| io::Error::other("no stdin"))?;
@@ -329,16 +418,6 @@ impl ProcessRunner for FakeRunner {
     fn output(&self, cmd: &Cmd) -> io::Result<Output> {
         self.answer(cmd)
     }
-
-    fn spawn(&self, cmd: &Cmd) -> io::Result<Spawned> {
-        let out = self.answer(cmd)?;
-        Ok(Spawned {
-            stdin: Box::new(io::sink()),
-            stdout: Box::new(Cursor::new(out.stdout)),
-            stderr: Box::new(Cursor::new(out.stderr)),
-            process: Box::new(Ended(out.code)),
-        })
-    }
 }
 
 #[cfg(test)]
@@ -368,6 +447,53 @@ mod tests {
         assert_eq!(done, Finished { code: Some(2), stderr: b"e\n".to_vec() });
     }
 
+    /// The line contract: stdout lines in order, the exit code, stderr.
+    fn stream_contract(r: &dyn ProcessRunner) {
+        let mut lines = Vec::new();
+        let script = "printf 'a\\n\\nb\\n'; echo e >&2; exit 2";
+        let done =
+            r.stream_lines(&Cmd::new("sh").args(["-c", script]), None, &mut |l| lines.push(l.to_owned())).unwrap();
+        assert_eq!(lines, ["a", "", "b"]);
+        assert_eq!(done, Streamed { code: Some(2), stderr: b"e\n".to_vec(), timed_out: false });
+    }
+
+    #[test]
+    fn both_runners_stream_lines() {
+        stream_contract(&SystemRunner);
+        stream_contract(&FakeRunner::new(|_| {
+            Ok(Output { code: Some(2), stdout: b"a\n\nb\n".to_vec(), stderr: b"e\n".to_vec() })
+        }));
+    }
+
+    #[test]
+    fn the_system_runner_stops_a_stream_at_its_timeout() {
+        let mut lines = Vec::new();
+        let slow = Cmd::new("sh").args(["-c", "echo first; exec sleep 5"]);
+        let done =
+            SystemRunner.stream_lines(&slow, Some(Duration::from_millis(300)), &mut |l| lines.push(l.to_owned()));
+        let done = done.unwrap();
+        assert_eq!((done.timed_out, done.code, lines), (true, None, vec!["first".to_owned()]));
+    }
+
+    /// A runner that only answers `output`, as a test double often does.
+    #[derive(Debug)]
+    struct OutputOnly;
+
+    impl ProcessRunner for OutputOnly {
+        fn output(&self, _cmd: &Cmd) -> io::Result<Output> {
+            Ok(Output { code: Some(4), stdout: b"out".to_vec(), stderr: b"err".to_vec() })
+        }
+    }
+
+    #[test]
+    fn the_provided_spawn_replays_the_output() {
+        let mut spawned = OutputOnly.spawn(&Cmd::new("any")).unwrap();
+        let (mut out, mut err) = (String::new(), String::new());
+        spawned.stdout.read_to_string(&mut out).unwrap();
+        spawned.stderr.read_to_string(&mut err).unwrap();
+        assert_eq!((out.as_str(), err.as_str(), spawned.process.wait().unwrap()), ("out", "err", Some(4)));
+    }
+
     #[test]
     fn a_cleared_environment_keeps_only_the_given_variables() {
         let cmd = Cmd::new("sh").args(["-c", "printf %s \"${HOME:-gone}-$EXTRA\""]).clear_env().env("EXTRA", "kept");
@@ -383,10 +509,10 @@ mod tests {
     #[test]
     fn a_failed_reader_stops_the_program() {
         let slow = Cmd::new("sh").args(["-c", "echo first; exec sleep 30"]);
-        let started = std::time::Instant::now();
+        let started = Instant::now();
         let error = SystemRunner.read(&slow, &mut |_| Err(io::Error::other("enough"))).unwrap_err();
         assert_eq!(error.to_string(), "enough");
-        assert!(started.elapsed() < std::time::Duration::from_secs(10));
+        assert!(started.elapsed() < Duration::from_secs(10));
     }
 
     #[test]

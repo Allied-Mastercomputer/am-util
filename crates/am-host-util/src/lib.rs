@@ -15,7 +15,9 @@ pub use civil::{utc_day, Civil};
 pub use clock::{Clock, FixedClock, SystemClock};
 pub use closed::ParseNameError;
 pub use layers::{Explained, Layers};
-pub use process::{Cmd, FakeRunner, Finished, Output, Process, ProcessRunner, Spawned, StdoutReader, SystemRunner};
+pub use process::{
+    Cmd, FakeRunner, Finished, Output, Process, ProcessRunner, Spawned, StdoutReader, Streamed, SystemRunner,
+};
 pub use text::write_text;
 
 /// The serde crate as `closed_set!` reaches it, so a crate using the macro needs no serde dependency of its own.
