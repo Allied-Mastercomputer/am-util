@@ -1,0 +1,40 @@
+# am-util: host utilities shared by the harnesses: clock and process ports, calendar time, atomic text writes,
+# closed sets of stored names, layered settings
+[workspace]
+resolver = "2"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/Allied-Mastercomputer/am-util"
+publish = false
+
+[workspace.dependencies]
+libc = "0.2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+toml = "1"
+
+# Strict lints: pedantic clippy as warnings, `-D warnings` in the gate (`nix flake check`). A crate opts in with
+# `[lints] workspace = true`; an exception is a local `#[allow(…, reason = "…")]`, never a crate-wide switch-off.
+[workspace.lints.rust]
+unsafe_code = "deny"
+rust_2018_idioms = { level = "warn", priority = -1 }
+unused_qualifications = "warn"
+
+[workspace.lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+dbg_macro = "warn"
+todo = "warn"
+unimplemented = "warn"
+undocumented_unsafe_blocks = "warn"
+allow_attributes_without_reason = "warn"
+missing_errors_doc = "allow"
+missing_panics_doc = "allow"
+# error paths return errors; a call that cannot fail says why in `expect("…")` under a local allow (tests are exempt: clippy.toml)
+unwrap_used = "warn"
+expect_used = "warn"
+panic = "warn"

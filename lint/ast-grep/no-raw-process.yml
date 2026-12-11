@@ -1,0 +1,25 @@
+id: no-raw-process
+language: rust
+severity: error
+message: a program is started without the process port
+note: |
+  Programs are run through the ProcessRunner port, so a caller can be tested with FakeRunner and every run goes one
+  way. Only the process module's SystemRunner spawns processes; test modules may build their fixtures with
+  std::process::Command.
+files:
+  - crates/*/src/**/*.rs
+ignores:
+  - crates/am-host-util/src/process.rs
+rule:
+  any:
+    - kind: scoped_identifier
+      regex: '^(std::process::)?Command::new$'
+    - kind: use_declaration
+      regex: '\bstd::process::(\{[^}]*\b)?Command\b'
+  not:
+    inside:
+      kind: mod_item
+      has:
+        field: name
+        regex: "tests$"
+      stopBy: end

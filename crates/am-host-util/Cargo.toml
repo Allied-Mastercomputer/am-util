@@ -1,0 +1,20 @@
+[package]
+name = "am-host-util"
+description = "Host ports and helpers with no application knowledge: a clock, a process runner, calendar time, atomic text writes, closed sets of stored names, layered TOML configuration"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+libc.workspace = true
+serde.workspace = true
+thiserror.workspace = true
+toml.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
+
+[lints]
+workspace = true
