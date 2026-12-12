@@ -3,8 +3,9 @@
 
 use toml::{Table, Value};
 
-/// Removes from `layer` every key matching one of `patterns` (dotted paths; `*` matches any one key) and returns the
-/// removed keys' dotted paths, in pattern order and key order within a pattern.
+/// Removes from `layer` every key matching one of `patterns` and returns the removed keys' paths, in pattern order and
+/// key order within a pattern. A pattern is a dotted path; `*` matches any one key of a table, or every element of an
+/// array (reported as `sources[0].ast_grep`).
 pub fn untrusted_keys(layer: &mut Table, patterns: &[&str]) -> Vec<String> {
     let mut removed = Vec::new();
     for pattern in patterns {
@@ -26,8 +27,26 @@ fn strip(table: &mut Table, parts: &[&str], prefix: &str, removed: &mut Vec<Stri
         if rest.is_empty() {
             table.remove(&key);
             removed.push(path);
-        } else if let Some(Value::Table(inner)) = table.get_mut(&key) {
-            strip(inner, rest, &path, removed);
+            continue;
+        }
+        match table.get_mut(&key) {
+            Some(Value::Table(inner)) => strip(inner, rest, &path, removed),
+            Some(Value::Array(items)) => strip_items(items, rest, &path, removed),
+            _ => {}
+        }
+    }
+}
+
+/// An array met under a pattern: its `*` (the next part) stands for every element; each table element is filtered by
+/// the parts after it.
+fn strip_items(items: &mut [Value], parts: &[&str], prefix: &str, removed: &mut Vec<String>) {
+    let Some((head, rest)) = parts.split_first() else { return };
+    if *head != "*" || rest.is_empty() {
+        return;
+    }
+    for (i, item) in items.iter_mut().enumerate() {
+        if let Value::Table(inner) = item {
+            strip(inner, rest, &format!("{prefix}[{i}]"), removed);
         }
     }
 }
@@ -55,6 +74,25 @@ mod tests {
         assert!(layer["runners"]["a"].get("executable").is_none());
         assert_eq!(layer["runners"]["a"]["models"]["main"].as_str(), Some("m"));
         assert_eq!(layer["name"].as_str(), Some("kept"));
+    }
+
+    #[test]
+    fn a_star_over_an_array_filters_every_table_in_it() {
+        let mut layer: Table = toml::from_str(
+            r#"
+            [[sources]]
+            id = "a"
+            ast_grep = "/x/sg"
+            [[sources]]
+            id = "b"
+            "#,
+        )
+        .unwrap();
+        assert_eq!(untrusted_keys(&mut layer, &["sources.*.ast_grep"]), ["sources[0].ast_grep"]);
+        let sources = layer["sources"].as_array().unwrap();
+        assert!(sources[0].get("ast_grep").is_none());
+        assert_eq!(sources[0]["id"].as_str(), Some("a"));
+        assert_eq!(untrusted_keys(&mut layer, &["sources.ast_grep"]), Vec::<String>::new());
     }
 
     #[test]

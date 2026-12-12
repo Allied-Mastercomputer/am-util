@@ -20,7 +20,7 @@ An application is installed once per machine; its projects are folders found by 
 | `ProjectId`, `ensure_id`, `new_id`, `read_id` | a random id in `<root>/.<app>/id`, so a moved project keeps its history; a copy gets a new one |
 | `members`, `member_of` | member folders by `/`-separated patterns with `*` (hidden folders skipped; none listed = the project itself), and the member holding a folder |
 | `Registry` | `<state>/projects.toml`: id → path, name, opened, pinned, archived, trusted; `note` tells a new, known, moved or copied project; every change under a lock, written atomically |
-| `untrusted_keys` | removes the keys that start programs or load code (dotted patterns, `*` for one key) from a project layer that is not trusted, and lists them for explain |
+| `untrusted_keys` | removes the keys that start programs or load code (dotted patterns, `*` for one key of a table or every element of an array) from a project layer that is not trusted, and lists them for explain |
 
 ## Gate
 
