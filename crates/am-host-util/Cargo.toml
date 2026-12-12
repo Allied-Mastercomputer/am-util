@@ -1,6 +1,6 @@
 [package]
 name = "am-host-util"
-description = "Host ports and helpers with no application knowledge: a clock, a process runner, calendar time, atomic text writes, closed sets of stored names, layered TOML configuration"
+description = "Host ports and helpers with no application knowledge: a clock, a process runner, calendar time, atomic text writes, closed sets of stored names, layered TOML configuration, the project layout (XDG folders, project discovery, ids, members, the project registry, trust filtering)"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

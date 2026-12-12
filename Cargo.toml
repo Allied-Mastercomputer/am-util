@@ -1,11 +1,11 @@
 # am-util: host utilities shared by the harnesses: clock and process ports, calendar time, atomic text writes,
-# closed sets of stored names, layered settings
+# closed sets of stored names, layered settings, the project layout
 [workspace]
 resolver = "2"
 members = ["crates/*"]
 
 [workspace.package]
-version = "0.2.0"
+version = "0.3.0"
 edition = "2021"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/Allied-Mastercomputer/am-util"
