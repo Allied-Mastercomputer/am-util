@@ -77,6 +77,11 @@ pub enum RegistryError {
     Io(#[from] std::io::Error),
 }
 
+/// The canonical spelling of a folder, or the path as given when it cannot be resolved (the folder is gone).
+fn canonical(path: &Path) -> PathBuf {
+    std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+}
+
 /// An application's project registry.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Registry {
@@ -123,17 +128,21 @@ impl Registry {
         Ok(out)
     }
 
-    /// Records that the project `id` at `path` named `name` was opened at `now`.
+    /// Records that the project `id` at `path` named `name` was opened at `now`. The path is kept canonical (absolute,
+    /// links, `.` and `..` resolved), so one folder is one spelling.
     pub fn note(&self, id: &ProjectId, path: &Path, name: &str, now: i64) -> Result<Seen, RegistryError> {
+        let path = canonical(path);
         let known = self.read()?.projects.get(id.as_str()).cloned();
-        if let Some(entry) = &known {
-            if entry.path != path && read_id(&entry.path, &self.state_dir).ok().flatten().as_ref() == Some(id) {
-                return Ok(Seen::Copied { of: entry.path.clone() });
+        // a relative path in an older file says nothing of where the project was: it would be read against this process
+        let was = known.as_ref().filter(|entry| entry.path.is_absolute()).map(|entry| canonical(&entry.path));
+        if let Some(old) = &was {
+            if *old != path && read_id(old, &self.state_dir).ok().flatten().as_ref() == Some(id) {
+                return Ok(Seen::Copied { of: old.clone() });
             }
         }
         self.update(|p| {
             let fresh = Entry {
-                path: path.to_path_buf(),
+                path: path.clone(),
                 name: name.to_owned(),
                 opened: now,
                 pinned: false,
@@ -143,7 +152,7 @@ impl Registry {
             let entry = p.projects.entry(id.as_str().to_owned()).or_insert_with(|| fresh.clone());
             let seen = match &known {
                 None => Seen::New,
-                Some(old) if old.path == path => Seen::Known,
+                Some(_) if was.as_ref() == Some(&path) => Seen::Known,
                 Some(old) => Seen::Moved { from: old.path.clone() },
             };
             entry.path = fresh.path;
@@ -250,6 +259,21 @@ mod tests {
         std::fs::rename(dir.join("a"), dir.join("c")).unwrap();
         assert_eq!(reg.note(&id, &dir.join("c"), "A", 3).unwrap(), Seen::Moved { from: dir.join("a") });
         assert_eq!(reg.get(&id).unwrap().unwrap().path, dir.join("c"));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn one_folder_is_one_spelling() {
+        let dir = scratch("spelling").canonicalize().unwrap();
+        let reg = Registry::open(&dir.join("state"), ".app");
+        let id = ensure_id(&dir.join("p"), ".app").unwrap();
+        assert_eq!(reg.note(&id, &dir.join("p/../p/."), "P", 1).unwrap(), Seen::New);
+        assert_eq!(reg.get(&id).unwrap().unwrap().path, dir.join("p"));
+        assert_eq!(reg.note(&id, &dir.join("p"), "P", 2).unwrap(), Seen::Known);
+        // an older file may hold a relative path: it is replaced, never read against this process's folder
+        let text = std::fs::read_to_string(reg.file()).unwrap();
+        std::fs::write(reg.file(), text.replace(&dir.join("p").display().to_string(), ".")).unwrap();
+        assert_eq!(reg.note(&id, &dir.join("p"), "P", 3).unwrap(), Seen::Moved { from: PathBuf::from(".") });
         std::fs::remove_dir_all(dir).unwrap();
     }
 
