@@ -169,13 +169,26 @@ impl Registry {
         (was != dir && read_id(&was, &self.state_dir).ok().flatten().as_ref() == Some(id)).then_some(was)
     }
 
+    /// The entry of the project in `dir`, by the id written there.
+    fn entry_of(&self, dir: &Path) -> Option<(ProjectId, Entry)> {
+        let id = read_id(dir, &self.state_dir).ok().flatten()?;
+        let entry = self.get(&id).ok().flatten()?;
+        Some((id, entry))
+    }
+
+    /// The project's folder when `dir` is a copy of a known project that is still at its own place; nothing is written.
+    #[must_use]
+    pub fn copy_of(&self, dir: &Path) -> Option<PathBuf> {
+        let (id, entry) = self.entry_of(dir)?;
+        self.copied_from(&entry, &id, &canonical(dir))
+    }
+
     /// Whether the project in `dir` is trusted: its id is marked trusted here and the folder is not a copy of the one
     /// marked. False when it has no id, is not known, or the registry cannot be read.
     #[must_use]
     pub fn trusted(&self, dir: &Path) -> bool {
-        let Some(id) = read_id(dir, &self.state_dir).ok().flatten() else { return false };
-        let Some(entry) = self.get(&id).ok().flatten() else { return false };
-        entry.trusted && self.copied_from(&entry, &id, &canonical(dir)).is_none()
+        self.entry_of(dir)
+            .is_some_and(|(id, entry)| entry.trusted && self.copied_from(&entry, &id, &canonical(dir)).is_none())
     }
 
     fn set(&self, id: &ProjectId, field: impl FnOnce(&mut Entry)) -> Result<bool, RegistryError> {
@@ -292,6 +305,8 @@ mod tests {
         std::fs::create_dir_all(dir.join("b/.app")).unwrap();
         std::fs::copy(dir.join("a/.app/id"), dir.join("b/.app/id")).unwrap();
         assert!(!reg.trusted(&dir.join("b")), "a copy brings the id along, not the trust");
+        assert_eq!(reg.copy_of(&dir.join("b")), Some(dir.join("a").canonicalize().unwrap()));
+        assert_eq!(reg.copy_of(&dir.join("a")), None);
         std::fs::rename(dir.join("a"), dir.join("c")).unwrap();
         std::fs::remove_dir_all(dir.join("b")).unwrap();
         assert!(reg.trusted(&dir.join("c")));
