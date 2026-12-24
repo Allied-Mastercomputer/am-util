@@ -141,6 +141,8 @@ impl Registry {
             }
         }
         self.update(|p| {
+            // a folder holds one id, so any other entry for it is of an earlier project there
+            p.projects.retain(|key, e| key == id.as_str() || !e.path.is_absolute() || canonical(&e.path) != path);
             let fresh = Entry {
                 path: path.clone(),
                 name: name.to_owned(),
@@ -274,6 +276,18 @@ mod tests {
         let text = std::fs::read_to_string(reg.file()).unwrap();
         std::fs::write(reg.file(), text.replace(&dir.join("p").display().to_string(), ".")).unwrap();
         assert_eq!(reg.note(&id, &dir.join("p"), "P", 3).unwrap(), Seen::Moved { from: PathBuf::from(".") });
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_folder_made_again_keeps_one_entry() {
+        let dir = scratch("again");
+        let reg = Registry::open(&dir.join("state"), ".app");
+        let first = ensure_id(&dir.join("p"), ".app").unwrap();
+        reg.note(&first, &dir.join("p"), "P", 1).unwrap();
+        let second = new_id(&dir.join("p"), ".app").unwrap();
+        assert_eq!(reg.note(&second, &dir.join("p"), "P", 2).unwrap(), Seen::New);
+        assert_eq!(reg.list().unwrap().into_iter().map(|(id, _)| id).collect::<Vec<_>>(), [second]);
         std::fs::remove_dir_all(dir).unwrap();
     }
 
