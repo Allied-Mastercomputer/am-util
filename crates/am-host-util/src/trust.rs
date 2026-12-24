@@ -3,10 +3,22 @@
 
 use toml::{Table, Value};
 
+/// The keys of `layer` matching one of `patterns`, each with the value set there, in the order and with the paths of
+/// [`untrusted_keys`]; the layer stays as it is. What a person reads before trusting a project.
+#[must_use]
+pub fn gated_values(layer: &Table, patterns: &[&str]) -> Vec<(String, Value)> {
+    take(&mut layer.clone(), patterns)
+}
+
 /// Removes from `layer` every key matching one of `patterns` and returns the removed keys' paths, in pattern order and
 /// key order within a pattern. A pattern is a dotted path; `*` matches any one key of a table, or every element of an
 /// array (reported as `sources[0].ast_grep`).
 pub fn untrusted_keys(layer: &mut Table, patterns: &[&str]) -> Vec<String> {
+    take(layer, patterns).into_iter().map(|(path, _)| path).collect()
+}
+
+/// Takes every matching key out of `layer`, with its value.
+fn take(layer: &mut Table, patterns: &[&str]) -> Vec<(String, Value)> {
     let mut removed = Vec::new();
     for pattern in patterns {
         let parts: Vec<&str> = pattern.split('.').collect();
@@ -15,7 +27,7 @@ pub fn untrusted_keys(layer: &mut Table, patterns: &[&str]) -> Vec<String> {
     removed
 }
 
-fn strip(table: &mut Table, parts: &[&str], prefix: &str, removed: &mut Vec<String>) {
+fn strip(table: &mut Table, parts: &[&str], prefix: &str, removed: &mut Vec<(String, Value)>) {
     let Some((head, rest)) = parts.split_first() else { return };
     let keys: Vec<String> = if *head == "*" {
         table.keys().cloned().collect()
@@ -25,8 +37,7 @@ fn strip(table: &mut Table, parts: &[&str], prefix: &str, removed: &mut Vec<Stri
     for key in keys {
         let path = if prefix.is_empty() { key.clone() } else { format!("{prefix}.{key}") };
         if rest.is_empty() {
-            table.remove(&key);
-            removed.push(path);
+            removed.extend(table.remove(&key).map(|value| (path, value)));
             continue;
         }
         match table.get_mut(&key) {
@@ -39,7 +50,7 @@ fn strip(table: &mut Table, parts: &[&str], prefix: &str, removed: &mut Vec<Stri
 
 /// An array met under a pattern: its `*` (the next part) stands for every element; each table element is filtered by
 /// the parts after it.
-fn strip_items(items: &mut [Value], parts: &[&str], prefix: &str, removed: &mut Vec<String>) {
+fn strip_items(items: &mut [Value], parts: &[&str], prefix: &str, removed: &mut Vec<(String, Value)>) {
     let Some((head, rest)) = parts.split_first() else { return };
     if *head != "*" || rest.is_empty() {
         return;
@@ -93,6 +104,20 @@ mod tests {
         assert!(sources[0].get("ast_grep").is_none());
         assert_eq!(sources[0]["id"].as_str(), Some("a"));
         assert_eq!(untrusted_keys(&mut layer, &["sources.ast_grep"]), Vec::<String>::new());
+    }
+
+    #[test]
+    fn the_values_are_read_and_the_layer_stays() {
+        let layer: Table =
+            toml::from_str("[runners.a]\nexecutable = \"/bin/a\"\nargs = [\"-y\"]\nkind = \"cli\"\n").unwrap();
+        let before = layer.clone();
+        let gated = gated_values(&layer, &["runners.*.executable", "runners.*.args", "notify.command"]);
+        let args = Value::Array(vec![Value::String("-y".into())]);
+        assert_eq!(
+            gated,
+            [("runners.a.executable".to_owned(), Value::String("/bin/a".into())), ("runners.a.args".to_owned(), args)]
+        );
+        assert_eq!(layer, before);
     }
 
     #[test]

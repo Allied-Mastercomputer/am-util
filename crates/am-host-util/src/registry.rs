@@ -135,10 +135,8 @@ impl Registry {
         let known = self.read()?.projects.get(id.as_str()).cloned();
         // a relative path in an older file says nothing of where the project was: it would be read against this process
         let was = known.as_ref().filter(|entry| entry.path.is_absolute()).map(|entry| canonical(&entry.path));
-        if let Some(old) = &was {
-            if *old != path && read_id(old, &self.state_dir).ok().flatten().as_ref() == Some(id) {
-                return Ok(Seen::Copied { of: old.clone() });
-            }
+        if let Some(of) = known.as_ref().and_then(|entry| self.copied_from(entry, id, &path)) {
+            return Ok(Seen::Copied { of });
         }
         self.update(|p| {
             // a folder holds one id, so any other entry for it is of an earlier project there
@@ -162,6 +160,22 @@ impl Registry {
             entry.opened = now;
             Ok(seen)
         })
+    }
+
+    /// The folder `entry` was seen in, when `dir` (canonical) is a copy of it: another folder that still holds `id`. An
+    /// entry whose folder lost the id has moved, and a relative path (an older registry) names no folder.
+    fn copied_from(&self, entry: &Entry, id: &ProjectId, dir: &Path) -> Option<PathBuf> {
+        let was = canonical(entry.path.is_absolute().then_some(entry.path.as_path())?);
+        (was != dir && read_id(&was, &self.state_dir).ok().flatten().as_ref() == Some(id)).then_some(was)
+    }
+
+    /// Whether the project in `dir` is trusted: its id is marked trusted here and the folder is not a copy of the one
+    /// marked. False when it has no id, is not known, or the registry cannot be read.
+    #[must_use]
+    pub fn trusted(&self, dir: &Path) -> bool {
+        let Some(id) = read_id(dir, &self.state_dir).ok().flatten() else { return false };
+        let Some(entry) = self.get(&id).ok().flatten() else { return false };
+        entry.trusted && self.copied_from(&entry, &id, &canonical(dir)).is_none()
     }
 
     fn set(&self, id: &ProjectId, field: impl FnOnce(&mut Entry)) -> Result<bool, RegistryError> {
@@ -261,6 +275,29 @@ mod tests {
         std::fs::rename(dir.join("a"), dir.join("c")).unwrap();
         assert_eq!(reg.note(&id, &dir.join("c"), "A", 3).unwrap(), Seen::Moved { from: dir.join("a") });
         assert_eq!(reg.get(&id).unwrap().unwrap().path, dir.join("c"));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn trust_follows_a_move_and_not_a_copy() {
+        let dir = scratch("trusted");
+        let reg = Registry::open(&dir.join("state"), ".app");
+        let id = ensure_id(&dir.join("a"), ".app").unwrap();
+        assert!(!reg.trusted(&dir.join("a")), "not known yet");
+        reg.note(&id, &dir.join("a"), "A", 1).unwrap();
+        assert!(!reg.trusted(&dir.join("a")));
+        reg.trust(&id, true).unwrap();
+        assert!(reg.trusted(&dir.join("a")));
+        assert!(!reg.trusted(&dir.join("none")));
+        std::fs::create_dir_all(dir.join("b/.app")).unwrap();
+        std::fs::copy(dir.join("a/.app/id"), dir.join("b/.app/id")).unwrap();
+        assert!(!reg.trusted(&dir.join("b")), "a copy brings the id along, not the trust");
+        std::fs::rename(dir.join("a"), dir.join("c")).unwrap();
+        std::fs::remove_dir_all(dir.join("b")).unwrap();
+        assert!(reg.trusted(&dir.join("c")));
+        let copy = new_id(&dir.join("c"), ".app").unwrap();
+        reg.note(&copy, &dir.join("c"), "C", 2).unwrap();
+        assert!(!reg.trusted(&dir.join("c")), "a new id starts untrusted");
         std::fs::remove_dir_all(dir).unwrap();
     }
 
