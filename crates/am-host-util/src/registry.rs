@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::file::hold;
 use crate::project::{read_id, ProjectError, ProjectId};
 use crate::text::write_text;
 
@@ -115,12 +116,7 @@ impl Registry {
     /// Runs `change` on the registry under the lock and writes the result.
     fn update<T>(&self, change: impl FnOnce(&mut Projects) -> Result<T, RegistryError>) -> Result<T, RegistryError> {
         std::fs::create_dir_all(&self.folder)?;
-        let lock = std::fs::OpenOptions::new()
-            .create(true)
-            .truncate(false)
-            .write(true)
-            .open(self.folder.join("projects.lock"))?;
-        lock.lock()?;
+        let _held = hold(&self.folder.join("projects.lock"))?;
         let mut projects = self.read()?;
         let out = change(&mut projects)?;
         let text = toml::to_string(&projects).map_err(|e| RegistryError::Write(e.to_string()))?;

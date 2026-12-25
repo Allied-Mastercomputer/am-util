@@ -1,6 +1,8 @@
 //! Host ports and helpers that know nothing of any application: the [`Clock`] and [`ProcessRunner`] ports with a
 //! real and a test adapter each, [`Civil`] calendar time (UTC, or local through libc), the atomic [`write_text`],
-//! [`closed_set!`] for enums of stored names, [`Layers`] for configuration merged from several TOML documents, and
+//! [`closed_set!`] for enums of stored names, [`Layers`] for configuration merged from several TOML documents,
+//! [`edit_keys`] for a change to one of them that keeps the rest as written, [`FileEdits`] for files several programs
+//! change, and
 //! [`written_files`], the files a shell command writes, read from its words without running it; and the project layout
 //! every application shares: its per-user [`AppDirs`] (XDG), [`locate`] for its project by marker, the [`ProjectId`],
 //! [`members`], the machine's [`Registry`] of projects, and [`untrusted_keys`] and [`gated_values`] for what
@@ -12,6 +14,8 @@ mod civil;
 mod clock;
 mod closed;
 mod dirs;
+mod edit;
+mod file;
 mod layers;
 mod process;
 mod project;
@@ -24,6 +28,8 @@ pub use civil::{utc_day, Civil};
 pub use clock::{Clock, FixedClock, SystemClock};
 pub use closed::ParseNameError;
 pub use dirs::{AppDirs, DirsError, Env};
+pub use edit::{edit_keys, key_value, EditError, KeyChange};
+pub use file::{revision, FileEdits};
 pub use layers::{Explained, Layers};
 pub use process::{
     Cmd, FakeRunner, Finished, Output, Process, ProcessRunner, Spawned, StdoutReader, Streamed, SystemRunner,
